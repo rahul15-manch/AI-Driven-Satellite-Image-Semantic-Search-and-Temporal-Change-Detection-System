@@ -20,7 +20,9 @@ import torch
 
 import logging
 import uuid
+import gc
 
+from src.api.concurrency import inference_limiter, InferenceCapacityExceededError
 from src.change_detection.base import BaseChangeDetector
 from src.change_detection.bit_cd import BITChangeDetector, load_checkpoint as load_m9_ckpt
 from src.change_detection.cva_detector import CVADetector
@@ -146,8 +148,10 @@ class RetrievalService:
         # 3. Prompt Ensembler
         self.prompt_ensembler = PromptEnsembler()
 
-        # 4. Load RSICD metadata
+        # 4. Load RSICD metadata (multi-source fallback for production reliability)
         rsicd_json = ROOT / config["dataset"]["json_path"]
+        meta_json = ROOT / "data" / "metadata" / "rsicd" / "rsicd_metadata.json"
+
         if rsicd_json.exists():
             with open(rsicd_json, "r", encoding="utf-8") as f:
                 raw_data = json.load(f)
@@ -156,8 +160,17 @@ class RetrievalService:
                     if fn in self.gallery_ids:
                         self.category_map[fn] = img.get("derived_category", fn.rsplit("_", 1)[0])
                         self.captions_map[fn] = [sent["raw"] for sent in img.get("sentences", [])]
+        elif meta_json.exists():
+            # Git-tracked metadata fallback (available in minimal cloud deployments without raw datasets)
+            with open(meta_json, "r", encoding="utf-8") as f:
+                raw_data = json.load(f)
+                for sample in raw_data.get("samples", []):
+                    fn = sample["filename"]
+                    if fn in self.gallery_ids:
+                        self.category_map[fn] = sample.get("category", fn.rsplit("_", 1)[0])
+                        self.captions_map[fn] = sample.get("captions", [])
         else:
-            # Serverless fallback: derive categories and semantic templates from gallery filenames
+            # Synthetic template fallback: derive categories and semantic templates from gallery filenames
             for fn in self.gallery_ids:
                 cat = fn.rsplit("_", 1)[0].replace("_", " ")
                 self.category_map[fn] = cat
@@ -270,15 +283,37 @@ class ChangeDetectionService:
         self.detectors["B3_CVA"] = CVADetector()
 
     def get_detector(self, model_id: str, gamma: Optional[float] = None) -> Tuple[BaseChangeDetector, float]:
-        """Loads and returns detector instance and frozen threshold."""
+        """Loads and returns detector instance and frozen threshold with memory optimization."""
         clean_id = model_id.strip()
         if clean_id not in self.model_displays:
             raise ValueError(f"Unsupported model identifier '{model_id}'. Supported models: {list(self.model_displays.keys())}")
 
         tau = self.thresholds[clean_id]
 
-        if clean_id in self.detectors:
+        # Classical baselines are zero-parameter; always kept
+        if clean_id in ("B1_Pixel_Diff", "B2_SSIM", "B3_CVA"):
             return self.detectors[clean_id], tau
+
+        # Memory Optimization: If clean_id is already resident, update parameters and reuse
+        if clean_id in self.detectors:
+            if clean_id == "M10_QAT_CD" and gamma is not None:
+                self.detectors[clean_id].gamma = float(gamma)
+            return self.detectors[clean_id], tau
+
+        # Evict inactive learned models to eliminate simultaneous multi-gigabyte memory residency
+        # M9 BIT-CD and M10 QAT-CD share the exact same underlying BIT model instance
+        if clean_id == "M7_FC_Siam_diff":
+            for old_id in ["M8_SNUNet", "M9_BIT_CD", "M10_QAT_CD"]:
+                self.detectors.pop(old_id, None)
+            gc.collect()
+        elif clean_id == "M8_SNUNet":
+            for old_id in ["M7_FC_Siam_diff", "M9_BIT_CD", "M10_QAT_CD"]:
+                self.detectors.pop(old_id, None)
+            gc.collect()
+        elif clean_id in ("M9_BIT_CD", "M10_QAT_CD"):
+            for old_id in ["M7_FC_Siam_diff", "M8_SNUNet"]:
+                self.detectors.pop(old_id, None)
+            gc.collect()
 
         # Lazy load learned models
         if clean_id == "M7_FC_Siam_diff":
@@ -385,49 +420,55 @@ class ChangeDetectionService:
         elif img_a is None or img_b is None:
             raise ValueError("Must provide either a pair_id or both img_a and img_b arrays.")
 
-        # Inference timing
-        t0 = time.perf_counter()
+        # Concurrency-protected inference execution
+        with inference_limiter.acquire(timeout_seconds=5.0, job_name=f"ChangeDetection-{model_id}"):
+            # Inference timing
+            t0 = time.perf_counter()
 
-        # Patch extraction and mosaic reconstruction
-        patches = self.extractor.extract_from_pair(img_a, img_b, parent_stem=pair_id or "uploaded")
-        diff_patches = []
-        for p_a, p_b, _, p_meta in patches:
+            # Patch extraction and mosaic reconstruction
+            patches = self.extractor.extract_from_pair(img_a, img_b, parent_stem=pair_id or "uploaded")
+            diff_patches = []
+            for p_a, p_b, _, p_meta in patches:
+                if model_id == "M10_QAT_CD":
+                    # Base probability
+                    d_p = detector.base_detector.compute_difference_map(p_a, p_b)
+                else:
+                    d_p = detector.compute_difference_map(p_a, p_b)
+                diff_patches.append((d_p, p_meta))
+
+            base_diff = self.extractor.reconstruct_image(diff_patches, 1024, 1024, dtype=np.float32)
+
+            # Free intermediate patch memory
+            del patches, diff_patches
+            gc.collect()
+
+            diagnostics_data = None
             if model_id == "M10_QAT_CD":
-                # Base probability
-                d_p = detector.base_detector.compute_difference_map(p_a, p_b)
+                diag = detector.compute_quality_diagnostics(img_a, img_b, base_prob=base_diff)
+                full_diff = diag["gated_prob"]
+                if return_diagnostics:
+                    diagnostics_data = {
+                        "gamma_attenuation": detector.gamma,
+                        "mean_registration_discrepancy": round(float(diag["reg_map"].mean()), 4),
+                        "mean_illumination_gradient": round(float(diag["illum_map"].mean()), 4),
+                        "mean_sharpness_asymmetry": round(float(diag["sharp_map"].mean()), 4),
+                        "mean_margin_uncertainty": round(float(diag["uncertainty_map"].mean()), 4),
+                    }
             else:
-                d_p = detector.compute_difference_map(p_a, p_b)
-            diff_patches.append((d_p, p_meta))
+                full_diff = base_diff
 
-        base_diff = self.extractor.reconstruct_image(diff_patches, 1024, 1024, dtype=np.float32)
+            pred_mask = (full_diff >= tau).astype(np.uint8)
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
-        diagnostics_data = None
-        if model_id == "M10_QAT_CD":
-            diag = detector.compute_quality_diagnostics(img_a, img_b, base_prob=base_diff)
-            full_diff = diag["gated_prob"]
-            if return_diagnostics:
-                diagnostics_data = {
-                    "gamma_attenuation": detector.gamma,
-                    "mean_registration_discrepancy": round(float(diag["reg_map"].mean()), 4),
-                    "mean_illumination_gradient": round(float(diag["illum_map"].mean()), 4),
-                    "mean_sharpness_asymmetry": round(float(diag["sharp_map"].mean()), 4),
-                    "mean_margin_uncertainty": round(float(diag["uncertainty_map"].mean()), 4),
-                }
-        else:
-            full_diff = base_diff
+            # Encode visualizations to Data URIs
+            heatmap_uri = array_to_png_data_uri(full_diff, is_heatmap=True)
+            mask_uri = array_to_png_data_uri(pred_mask, is_mask=True)
 
-        pred_mask = (full_diff >= tau).astype(np.uint8)
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-
-        # Encode visualizations to Data URIs
-        heatmap_uri = array_to_png_data_uri(full_diff, is_heatmap=True)
-        mask_uri = array_to_png_data_uri(pred_mask, is_mask=True)
-
-        metrics_obj = None
-        error_overlay_uri = None
-        if gt_mask is not None:
-            cm = ConfusionMatrix()
-            cm.update(pred_mask, gt_mask)
+            metrics_obj = None
+            error_overlay_uri = None
+            if gt_mask is not None:
+                cm = ConfusionMatrix()
+                cm.update(pred_mask, gt_mask)
             eval_dict = ChangeDetectionEvaluator.evaluate(cm)
             metrics_obj = {
                 "precision": round(float(eval_dict["precision"]), 4),
@@ -820,34 +861,35 @@ class TemporalUnderstandingService:
         detector_model: str = "M9_BIT_CD",
         max_regions: int = 6,
     ) -> Dict[str, Any]:
-        """Executes full end-to-end temporal understanding analysis."""
-        req_id = f"temp_{uuid.uuid4().hex[:12]}"
+        """Executes full end-to-end temporal understanding analysis with process concurrency protection."""
+        with inference_limiter.acquire(timeout_seconds=5.0, job_name=f"TemporalAnalysis-{detector_model}"):
+            req_id = f"temp_{uuid.uuid4().hex[:12]}"
 
-        # 1. Decode and validate uploads
-        img_t1 = self.validate_and_decode_upload(t1_bytes, filename=filename_t1, name="T1")
-        img_t2 = self.validate_and_decode_upload(t2_bytes, filename=filename_t2, name="T2")
+            # 1. Decode and validate uploads
+            img_t1 = self.validate_and_decode_upload(t1_bytes, filename=filename_t1, name="T1")
+            img_t2 = self.validate_and_decode_upload(t2_bytes, filename=filename_t2, name="T2")
 
-        image_metadata = {
-            "width": int(img_t1.shape[1]),
-            "height": int(img_t1.shape[0]),
-            "channels": 3,
-            "observation_date_t1": observation_date_t1,
-            "observation_date_t2": observation_date_t2,
-            "gsd_meters_per_pixel": float(gsd_meters) if gsd_meters is not None and gsd_meters > 0 else None,
-            "description": description,
-        }
+            image_metadata = {
+                "width": int(img_t1.shape[1]),
+                "height": int(img_t1.shape[0]),
+                "channels": 3,
+                "observation_date_t1": observation_date_t1,
+                "observation_date_t2": observation_date_t2,
+                "gsd_meters_per_pixel": float(gsd_meters) if gsd_meters is not None and gsd_meters > 0 else None,
+                "description": description,
+            }
 
-        # 2. Image Co-Registration
-        reg_result = self.registrator.register_pair(img_t1, img_t2)
-        diag = reg_result.diagnostics
+            # 2. Image Co-Registration
+            reg_result = self.registrator.register_pair(img_t1, img_t2)
+            diag = reg_result.diagnostics
 
-        if diag.registration_status == RegistrationStatus.REJECTED or reg_result.aligned_t2 is None:
-            logger.warning("Co-registration rejected for request %s (confidence: %.3f)", req_id, diag.confidence_score)
-            return {
-                "request_id": req_id,
-                "status": "registration_rejected",
-                "image_metadata": image_metadata,
-                "registration_diagnostics": diag.to_dict(),
+            if diag.registration_status == RegistrationStatus.REJECTED or reg_result.aligned_t2 is None:
+                logger.warning("Co-registration rejected for request %s (confidence: %.3f)", req_id, diag.confidence_score)
+                return {
+                    "request_id": req_id,
+                    "status": "registration_rejected",
+                    "image_metadata": image_metadata,
+                    "registration_diagnostics": diag.to_dict(),
                 "detector_metadata": None,
                 "change_mask": None,
                 "regions": [],

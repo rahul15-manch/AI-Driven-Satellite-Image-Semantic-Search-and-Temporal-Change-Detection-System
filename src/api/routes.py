@@ -13,6 +13,8 @@ from PIL import Image
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse
+from starlette.concurrency import run_in_threadpool
+from src.api.concurrency import InferenceCapacityExceededError
 
 logger = logging.getLogger(__name__)
 
@@ -112,6 +114,12 @@ def execute_change_detection(request: ChangeDetectionRequest) -> ChangeDetection
         )
         return ChangeDetectionResponse(**result)
 
+    except InferenceCapacityExceededError as e:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=e.message,
+            headers={"Retry-After": str(e.retry_after_seconds)},
+        )
     except FileNotFoundError as e:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -372,9 +380,10 @@ async def analyze_temporal_pair(
     # 2. Determine GSD value
     gsd_val = gsd_meters_per_pixel if gsd_meters_per_pixel is not None else gsd
 
-    # 3. Execute analysis pipeline
+    # 3. Execute analysis pipeline on threadpool with event-loop protection
     try:
-        result = temporal_understanding_service.analyze_pair(
+        result = await run_in_threadpool(
+            temporal_understanding_service.analyze_pair,
             t1_bytes=t1_bytes,
             t2_bytes=t2_bytes,
             filename_t1=file_t1.filename,
@@ -388,6 +397,12 @@ async def analyze_temporal_pair(
         )
         return TemporalAnalysisResponse(**result)
 
+    except InferenceCapacityExceededError as e:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=e.message,
+            headers={"Retry-After": str(e.retry_after_seconds)},
+        )
     except ValueError as e:
         msg = str(e)
         if "empty" in msg.lower():

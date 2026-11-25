@@ -248,3 +248,6 @@ data/processed/levir_cd/*
 !experiments/checkpoints/*/*.pt
 *.bin
 *.onnx
+
+# Hugging Face Model Cache (populated during build.sh)
+experiments/cache/huggingface/

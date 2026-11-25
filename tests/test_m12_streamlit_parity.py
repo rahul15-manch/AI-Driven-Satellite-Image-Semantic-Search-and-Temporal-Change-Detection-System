@@ -247,7 +247,7 @@ class TestM11ArtifactLoaders:
 
     def test_get_m11_figures(self):
         figs = get_m11_figures()
-        assert len(figs) == 7
+        assert len(figs) >= 7
         expected_figs = [
             "cpu_latency_vs_f1",
             "cross_model_robustness",

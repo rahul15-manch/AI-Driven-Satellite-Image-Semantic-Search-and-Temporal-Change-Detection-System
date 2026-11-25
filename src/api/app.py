@@ -25,10 +25,14 @@ def create_app() -> FastAPI:
         redoc_url="/redoc",
     )
 
-    # 1. CORS Middleware (allows local research dashboard access)
+    # 1. CORS Middleware (configurable for deployment with safe local fallback)
+    import os
+    cors_env = os.environ.get("CORS_ORIGINS", "*").strip()
+    allow_origins = [o.strip() for o in cors_env.split(",") if o.strip()] if cors_env != "*" else ["*"]
+
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=allow_origins,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],

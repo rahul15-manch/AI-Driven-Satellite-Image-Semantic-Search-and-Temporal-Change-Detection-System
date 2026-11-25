@@ -17,9 +17,15 @@ python -m pip install --no-cache-dir torch>=2.0.0 --index-url https://download.p
 echo "==> Installing project dependencies from requirements.txt..."
 python -m pip install --no-cache-dir -r requirements.txt
 
-# 4. Verification check
-echo "==> Verifying core dependencies..."
-python -c "import torch, faiss, fastapi, uvicorn; print(f'Verification SUCCESS: PyTorch {torch.__version__} (CPU: {not torch.cuda.is_available()})')"
+# 4. Pre-cache CLIP model weights into deterministic project directory
+echo "==> Pre-caching CLIP model weights into deterministic cache directory..."
+export HF_HOME="${PWD}/experiments/cache/huggingface"
+export TRANSFORMERS_CACHE="${PWD}/experiments/cache/huggingface"
+python scripts/cache_clip_model.py --cache-dir "${PWD}/experiments/cache/huggingface"
+
+# 5. Verification check
+echo "==> Verifying core dependencies and offline CLIP availability..."
+python -c "import torch, faiss, fastapi, uvicorn; from src.semantic_search.clip_model import CLIPRetriever; r = CLIPRetriever(); print(f'Verification SUCCESS: PyTorch {torch.__version__} (CPU: {not torch.cuda.is_available()}) | CLIP Cached OK')"
 
 echo "================================================================================"
 echo "Render Build Completed Successfully!"

@@ -79,8 +79,9 @@ def get_retrieval_engine():
     clip_model_name = config["clip"]["model_name"]
     clip_retriever = CLIPRetriever(model_name=clip_model_name, device="cpu", batch_size=16)
 
-    # 3. Load RSICD metadata for category & captions mapping
+    # 3. Load RSICD metadata for category & captions mapping (with multi-source fallback)
     rsicd_json = ROOT / config["dataset"]["json_path"]
+    meta_json = ROOT / "data" / "metadata" / "rsicd" / "rsicd_metadata.json"
     category_map: Dict[str, str] = {}
     captions_map: Dict[str, List[str]] = {}
 
@@ -92,6 +93,23 @@ def get_retrieval_engine():
                 if fn in gallery_ids:
                     category_map[fn] = img.get("derived_category", fn.rsplit("_", 1)[0])
                     captions_map[fn] = [sent["raw"] for sent in img.get("sentences", [])]
+    elif meta_json.exists():
+        with open(meta_json, "r", encoding="utf-8") as f:
+            raw_data = json.load(f)
+            for sample in raw_data.get("samples", []):
+                fn = sample["filename"]
+                if fn in gallery_ids:
+                    category_map[fn] = sample.get("category", fn.rsplit("_", 1)[0])
+                    captions_map[fn] = sample.get("captions", [])
+    else:
+        for fn in gallery_ids:
+            cat = fn.rsplit("_", 1)[0].replace("_", " ")
+            category_map[fn] = cat
+            captions_map[fn] = [
+                f"an aerial photograph of {cat}",
+                f"a remote sensing image showing {cat}",
+                f"satellite view of {cat}",
+            ]
 
     # 4. Fit BM25 retriever on gallery captions
     bm25_retriever = BM25Retriever(
@@ -99,7 +117,7 @@ def get_retrieval_engine():
         b=config["bm25"]["b"],
         aggregation_mode="leave_one_caption_out",
     )
-    gallery_caps = [captions_map.get(gid, []) for gid in gallery_ids]
+    gallery_caps = [captions_map.get(gid, [f"aerial scene {gid}"]) for gid in gallery_ids]
     bm25_retriever.fit(gallery_ids, gallery_caps)
 
     # 5. Prompt Ensembler

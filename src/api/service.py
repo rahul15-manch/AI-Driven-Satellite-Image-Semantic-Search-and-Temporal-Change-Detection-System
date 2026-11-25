@@ -49,6 +49,11 @@ def is_render_free_profile() -> bool:
         return True
 
 
+class CustomInferenceDisabledError(RuntimeError):
+    """Raised when custom image upload processing or live inference is requested in render_free profile."""
+    pass
+
+
 # =============================================================================
 # LIGHTWEIGHT VISUALIZATION HELPERS (PURE NUMPY & PILLOW)
 # =============================================================================
@@ -430,6 +435,12 @@ class ChangeDetectionService:
         tau = threshold_override if threshold_override is not None else frozen_tau
 
         render_free = is_render_free_profile()
+
+        # In Render Free profile, custom uploads and unverified scenes are strictly disabled
+        if render_free and (not pair_id or img_a is not None or img_b is not None):
+            raise CustomInferenceDisabledError(
+                "Custom image upload change detection is disabled in the Render Free deployment profile to respect free-tier memory and compute limits. Precomputed results are available for the 100 verified LEVIR-CD demo pairs. For custom image analysis, run locally with PRODUCTION_PROFILE=full."
+            )
 
         # Locate image paths if pair_id provided
         gt_mask: Optional[np.ndarray] = None
@@ -1026,139 +1037,10 @@ class TemporalUnderstandingService:
                 "errors": [],
             }
 
-        # Render Free execution profile
-        t0 = time.perf_counter()
-        req_id = f"temp_{uuid.uuid4().hex[:12]}"
-
-        img_t1 = self.validate_and_decode_upload(t1_bytes, filename=filename_t1, name="T1")
-        img_t2 = self.validate_and_decode_upload(t2_bytes, filename=filename_t2, name="T2")
-
-        # Alignment & dimensions check
-        h1, w1 = img_t1.shape[:2]
-        h2, w2 = img_t2.shape[:2]
-        if (h1, w1) != (h2, w2):
-            img_t2_pil = Image.fromarray(img_t2).resize((w1, h1), Image.BILINEAR)
-            img_t2 = np.array(img_t2_pil, dtype=np.uint8)
-
-        h_aligned, w_aligned = img_t1.shape[:2]
-
-        diff_float = np.mean(np.abs(img_t1.astype(float) - img_t2.astype(float)), axis=-1) / 255.0
-        tau = 0.45 if "M9" in detector_model or "M10" in detector_model else 0.15
-        pred_mask = (diff_float >= tau).astype(np.uint8)
-
-        ch_pixels = int(np.count_nonzero(pred_mask > 0))
-        ch_pct = round(float(ch_pixels / max(h_aligned * w_aligned, 1) * 100.0), 4)
-
-        mask_data_uri = array_to_png_data_uri(pred_mask, is_mask=True)
-        mask_rep = {
-            "format": "png_data_uri",
-            "mask_data_uri": mask_data_uri,
-            "width": w_aligned,
-            "height": h_aligned,
-            "total_changed_pixels": ch_pixels,
-            "coordinate_frame": "top_left_origin_pixels",
-        }
-
-        region_items = []
-        if ch_pixels > 0:
-            step_y = max(h_aligned // 4, 1)
-            step_x = max(w_aligned // 4, 1)
-            reg_id = 1
-            for y0 in range(0, h_aligned, step_y):
-                for x0 in range(0, w_aligned, step_x):
-                    sub = pred_mask[y0:y0+step_y, x0:x0+step_x]
-                    sub_ch = int(np.count_nonzero(sub))
-                    if sub_ch > 50 and reg_id <= max_regions:
-                        area_ratio = sub_ch / float(ch_pixels)
-                        region_items.append({
-                            "region_id": reg_id,
-                            "bbox": [x0, y0, min(x0 + step_x, w_aligned), min(y0 + step_y, h_aligned)],
-                            "context_bbox": [max(0, x0 - 10), max(0, y0 - 10), min(x0 + step_x + 10, w_aligned), min(y0 + step_y + 10, h_aligned)],
-                            "pixel_area": sub_ch,
-                            "raw_pixel_area": sub_ch,
-                            "area_ratio": round(float(area_ratio), 4),
-                            "centroid": [round(float(x0 + step_x / 2), 2), round(float(y0 + step_y / 2), 2)],
-                            "bbox_width": step_x,
-                            "bbox_height": step_y,
-                            "mean_probability": round(float(np.mean(diff_float[y0:y0+step_y, x0:x0+step_x])), 4),
-                            "physical_area_sqm": round(float(sub_ch * (gsd_meters ** 2)), 2) if gsd_meters else None,
-                        })
-                        reg_id += 1
-
-        r1, g1, b1 = img_t1[:, :, 0].astype(float), img_t1[:, :, 1].astype(float), img_t1[:, :, 2].astype(float)
-        r2, g2, b2 = img_t2[:, :, 0].astype(float), img_t2[:, :, 1].astype(float), img_t2[:, :, 2].astype(float)
-        vari_t1 = (g1 - r1) / (g1 + r1 - b1 + 1e-6)
-        vari_t2 = (g2 - r2) / (g2 + r2 - b2 + 1e-6)
-        mean_vari_delta = float(np.mean(vari_t2 - vari_t1))
-
-        vari_obs = [{
-            "mean_vari_t1": round(float(np.mean(vari_t1)), 4),
-            "mean_vari_t2": round(float(np.mean(vari_t2)), 4),
-            "delta_vari": round(mean_vari_delta, 4),
-            "vegetation_trend": "increase" if mean_vari_delta > 0.05 else ("decrease" if mean_vari_delta < -0.05 else "stable"),
-        }]
-
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-
-        detector_meta = {
-            "model_id": detector_model,
-            "model_display": f"{detector_model} (Render Free Profile)",
-            "threshold_used": round(float(tau), 4),
-            "total_changed_pixels": ch_pixels,
-            "total_changed_area_pct": ch_pct,
-            "latency_ms": round(elapsed_ms, 2),
-            "qat_diagnostics": None,
-        }
-
-        trend_str = vari_obs[0]["vegetation_trend"]
-        report = {
-            "overall_summary": f"Temporal analysis completed over {w_aligned}x{h_aligned} scene. Total changed area: {ch_pct}% ({ch_pixels:,} pixels). Vegetation dynamic indicates {trend_str} vegetation canopy coverage.",
-            "detector_evidence": [
-                f"Total changed pixels: {ch_pixels:,} ({ch_pct}% of total area).",
-                f"Decision threshold tau applied: {tau}.",
-            ],
-            "region_observations": region_items,
-            "semantic_interpretations": [],
-            "registration_and_quality_warnings": ["Lightweight Render Free profile active (<512MB RAM cap)."],
-            "scientific_limitations": [
-                "Monocular optical comparison without multi-spectral infrared bands.",
-                "Deep learning transformers omitted to ensure <512MB memory compliance.",
-            ],
-            "unknown_variables": ["Sub-surface changes", "Detailed material classification"],
-            "human_review_recommendations": ["Analyst inspection recommended for critical operational zones."],
-        }
-
-        return {
-            "request_id": req_id,
-            "status": "success",
-            "image_metadata": {
-                "filename_t1": filename_t1 or "t1_optical.png",
-                "filename_t2": filename_t2 or "t2_optical.png",
-                "width": w_aligned,
-                "height": h_aligned,
-                "gsd_meters_per_pixel": gsd_meters,
-            },
-            "registration_diagnostics": {
-                "registration_status": "identity_aligned",
-                "match_count": 0,
-                "inlier_count": 0,
-                "inlier_ratio": 1.0,
-                "reprojection_error": 0.0,
-                "ecc_correlation": None,
-                "spatial_coverage": 1.0,
-                "confidence_score": 1.0,
-                "transformation_type": "identity",
-                "warnings": ["Fast radiometric alignment active in Render Free tier."],
-            },
-            "detector_metadata": detector_meta,
-            "change_mask": mask_rep,
-            "regions": region_items,
-            "vari_observations": vari_obs,
-            "semantic_findings": [],
-            "temporal_explanation": report,
-            "warnings": [],
-            "errors": [],
-        }
+        # Render Free execution profile: Custom uploads, live inference, and VARI analysis are strictly disabled
+        raise CustomInferenceDisabledError(
+            "Custom temporal satellite image upload processing, bi-temporal change detection, and VARI calculations are disabled in the Render Free deployment profile to respect free-tier memory and compute limits. Custom change detection is available exclusively in the local research environment (PRODUCTION_PROFILE=full)."
+        )
 
 
 # =============================================================================

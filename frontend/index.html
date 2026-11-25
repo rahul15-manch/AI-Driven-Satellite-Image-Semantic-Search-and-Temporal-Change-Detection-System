@@ -341,6 +341,21 @@
       <!-- TEMPORAL UNDERSTANDING WORKFLOW (Upload T1 & T2) -->
       <div id="cd-temporal-container" class="cd-workflow-container" style="display: none;">
         <div class="change-controls-card">
+          <!-- Render Free Custom Upload Scope Notice -->
+          <div class="render-free-disclaimer" id="tu-render-free-notice" style="margin-bottom: 1.25rem; padding: 1rem; border-radius: 8px; background: rgba(234, 179, 8, 0.1); border: 1px solid rgba(234, 179, 8, 0.3); color: #fef08a;">
+            <div style="display: flex; gap: 0.75rem; align-items: flex-start;">
+              <span style="font-size: 1.25rem;">⚠️</span>
+              <div>
+                <strong style="color: #facc15;">Render Free Deployment Scope Notice:</strong>
+                <p style="margin: 0.35rem 0 0 0; font-size: 0.875rem; line-height: 1.45; color: #fef9c3;">
+                  Custom image uploads, live bi-temporal co-registration (ORB/ECC), deep neural network inference (M7–M10), and optical VARI calculations are disabled in this free cloud deployment ($0/month, &lt;512MB RAM cap).
+                  Authentic precomputed benchmark results are available for 100 verified LEVIR-CD demo scenes in <strong>Benchmark Evaluation Mode</strong>.
+                  To analyze custom satellite imagery with live deep learning and VARI analysis, run the system locally in research mode: <code>PRODUCTION_PROFILE=full python run_web.py</code> or <code>streamlit run app.py</code>.
+                </p>
+              </div>
+            </div>
+          </div>
+
           <form id="temporal-form" class="temporal-form" novalidate>
             <!-- Balanced Image Upload Panels -->
             <div class="upload-panels-grid">

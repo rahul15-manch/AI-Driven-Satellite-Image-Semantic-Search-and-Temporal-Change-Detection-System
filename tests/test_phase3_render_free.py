@@ -132,8 +132,8 @@ def test_09_benchmark_telemetry_endpoint(client: TestClient):
     assert "figures" in data
 
 
-def test_10_temporal_analysis_endpoint(client: TestClient):
-    """Verify /api/temporal/analyze executes lightweight optical analysis."""
+def test_10_temporal_analysis_endpoint_disabled_in_render_free(client: TestClient):
+    """Verify /api/temporal/analyze rejects custom uploads with HTTP 503 in Render Free profile."""
     import io
     import numpy as np
     from PIL import Image
@@ -155,11 +155,9 @@ def test_10_temporal_analysis_endpoint(client: TestClient):
         "max_regions": 4,
     }
     response = client.post("/api/temporal/analyze", files=files, data=data)
-    assert response.status_code == 200
-    res = response.json()
-    assert res["status"] == "success"
-    assert "change_mask" in res
-    assert "vari_observations" in res
+    assert response.status_code == 503
+    detail = response.json()["detail"]
+    assert "disabled in the Render Free deployment profile" in detail
 
 
 def test_11_static_frontend_delivery(client: TestClient):
@@ -186,4 +184,61 @@ def test_13_memory_footprint_compliance():
     proc = psutil.Process()
     rss_mb = proc.memory_info().rss / (1024 * 1024)
     # The application in Render Free profile must remain well below 512 MB
-    assert rss_mb < 480.0, f"Memory ({rss_mb:.2f} MB) exceeds 480 MB headroom threshold"
+    assert rss_mb < 350.0, f"Memory ({rss_mb:.2f} MB) exceeds 350 MB optimized threshold"
+
+
+def test_14_custom_upload_change_detection_disabled(client: TestClient):
+    """Verify /api/change-detection rejects custom base64 uploads with HTTP 503."""
+    import base64
+    import io
+    from PIL import Image
+
+    img = Image.new("RGB", (64, 64), color="blue")
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    b64_str = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+    payload = {
+        "model_id": "M9_BIT_CD",
+        "image_t1_base64": b64_str,
+        "image_t2_base64": b64_str,
+    }
+    response = client.post("/api/change-detection", json=payload)
+    assert response.status_code == 503
+    assert "disabled in the Render Free deployment profile" in response.json()["detail"]
+
+
+def test_15_custom_upload_does_not_execute_pixel_diff_or_vari(client: TestClient):
+    """Verify that custom upload requests do NOT trigger pixel difference or VARI calculations."""
+    from unittest.mock import patch
+    import io
+    from PIL import Image
+
+    img = Image.new("RGB", (64, 64), color="green")
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    raw_bytes = buf.getvalue()
+
+    # If any pixel difference or VARI code is invoked, these patches would be called
+    with patch("src.api.service.array_to_png_data_uri") as mock_uri:
+        files = {
+            "file_t1": ("t1.png", raw_bytes, "image/png"),
+            "file_t2": ("t2.png", raw_bytes, "image/png"),
+        }
+        resp = client.post("/api/temporal/analyze", files=files)
+        assert resp.status_code == 503
+        assert mock_uri.call_count == 0, "Visualization generation should not be called for disabled custom upload"
+
+
+def test_16_demo_scenes_return_authentic_precomputed_results(client: TestClient):
+    """Verify that verified LEVIR-CD demo scenes continue returning authentic benchmark results."""
+    for pair in ["test_1", "test_10"]:
+        payload = {"pair_id": pair, "model_id": "M10_QAT_CD"}
+        resp = client.post("/api/change-detection", json=payload)
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["pair_id"] == pair
+        assert "Precomputed Benchmark" in data["model_display"]
+        assert data["metrics"] is not None
+        assert data["metrics"]["f1"] > 0.0
+        assert data["heatmap_data_uri"].startswith("data:image/png;base64,")

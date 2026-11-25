@@ -38,6 +38,8 @@ from src.api.service import (
     benchmark_service,
     llm_explanation_service,
     temporal_understanding_service,
+    is_render_free_profile,
+    CustomInferenceDisabledError,
     ROOT,
 )
 
@@ -88,6 +90,12 @@ def get_test_pairs() -> List[PairInfo]:
 @router.post("/change-detection", response_model=ChangeDetectionResponse)
 def execute_change_detection(request: ChangeDetectionRequest) -> ChangeDetectionResponse:
     """Executes bi-temporal change detection on verified test scenes or uploaded images."""
+    if is_render_free_profile() and (request.image_t1_base64 or request.image_t2_base64 or not request.pair_id):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Custom image upload change detection is disabled in the Render Free deployment profile to respect free-tier memory and compute limits. Precomputed results are available for the 100 verified LEVIR-CD demo pairs. For custom image analysis, run locally with PRODUCTION_PROFILE=full.",
+        )
+
     try:
         img_a: Optional[np.ndarray] = None
         img_b: Optional[np.ndarray] = None
@@ -120,6 +128,11 @@ def execute_change_detection(request: ChangeDetectionRequest) -> ChangeDetection
         )
         return ChangeDetectionResponse(**result)
 
+    except CustomInferenceDisabledError as e:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(e),
+        )
     except InferenceCapacityExceededError as e:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -375,6 +388,12 @@ async def analyze_temporal_pair(
     - Phase 3B Groq Qwen 3.8 Multimodal semantic change classification
     - Phase 3B Groq Qwen 27B dual-stage explanation synthesis
     """
+    if is_render_free_profile():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Custom temporal satellite image upload processing, bi-temporal change detection, and VARI calculations are disabled in the Render Free deployment profile to respect free-tier memory and compute limits. Custom change detection is available exclusively in the local research environment (PRODUCTION_PROFILE=full).",
+        )
+
     # 1. Read files into memory with request-scoped cleanup
     try:
         t1_bytes = await file_t1.read()
@@ -403,6 +422,11 @@ async def analyze_temporal_pair(
         )
         return TemporalAnalysisResponse(**result)
 
+    except CustomInferenceDisabledError as e:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(e),
+        )
     except InferenceCapacityExceededError as e:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

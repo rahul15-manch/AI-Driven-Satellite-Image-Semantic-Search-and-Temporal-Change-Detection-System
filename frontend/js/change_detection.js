@@ -241,7 +241,7 @@ export async function initChangeDetection() {
 
     // Loading UI state
     submitBtn.disabled = true;
-    btnText.textContent = "Running Inference...";
+    btnText.textContent = "Loading Benchmark Outputs...";
     btnSpinner.classList.remove("hidden");
 
     try {
@@ -283,7 +283,7 @@ export async function initChangeDetection() {
       window.app?.showAlert(`Change detection failed: ${err.message}`, "error");
     } finally {
       submitBtn.disabled = false;
-      btnText.textContent = "Execute Change Detection";
+      btnText.textContent = "View Model Benchmark Outputs";
       btnSpinner.classList.add("hidden");
     }
   });

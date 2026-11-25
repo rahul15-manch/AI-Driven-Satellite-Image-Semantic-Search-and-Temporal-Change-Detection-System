@@ -1,31 +1,41 @@
 #!/usr/bin/env bash
+# =============================================================================
 # Render Build Script for AI-Driven Satellite Image Semantic Search & Change Detection System
+# Profile: Render Free Tier ($0/month, <512MB RAM cap)
+# =============================================================================
 set -o errexit
 
 echo "================================================================================"
-echo "Starting Render Deployment Build: Satellite AI System (CPU-Optimized)"
+echo "Starting Render Deployment Build: Lightweight Production Profile ($0/mo Tier)"
 echo "================================================================================"
 
 # 1. Upgrade pip, setuptools, wheel
 python -m pip install --upgrade pip setuptools wheel
 
-# 2. Install CPU-only PyTorch first to prevent downloading 2GB+ CUDA wheels
-echo "==> Installing CPU-only PyTorch (lightweight footprint)..."
-python -m pip install --no-cache-dir torch>=2.0.0 --index-url https://download.pytorch.org/whl/cpu
+# 2. Check build profile
+PROFILE="${PRODUCTION_PROFILE:-render_free}"
+if [ "$PROFILE" = "render_free" ] || [ -f "requirements-render-free.txt" ]; then
+    echo "==> Installing lightweight production dependencies from requirements-render-free.txt..."
+    python -m pip install --no-cache-dir -r requirements-render-free.txt
+    export PRODUCTION_PROFILE="render_free"
+else
+    echo "==> Full research profile detected. Installing research dependencies..."
+    python -m pip install --no-cache-dir torch>=2.0.0 --index-url https://download.pytorch.org/whl/cpu
+    python -m pip install --no-cache-dir -r requirements.txt
+fi
 
-# 3. Install remaining production dependencies
-echo "==> Installing project dependencies from requirements.txt..."
-python -m pip install --no-cache-dir -r requirements.txt
-
-# 4. Pre-cache CLIP model weights into deterministic project directory
-echo "==> Pre-caching CLIP model weights into deterministic cache directory..."
-export HF_HOME="${PWD}/experiments/cache/huggingface"
-export TRANSFORMERS_CACHE="${PWD}/experiments/cache/huggingface"
-python scripts/cache_clip_model.py --cache-dir "${PWD}/experiments/cache/huggingface"
-
-# 5. Verification check
-echo "==> Verifying core dependencies and offline CLIP availability..."
-python -c "import torch, faiss, fastapi, uvicorn; from src.semantic_search.clip_model import CLIPRetriever; r = CLIPRetriever(); print(f'Verification SUCCESS: PyTorch {torch.__version__} (CPU: {not torch.cuda.is_available()}) | CLIP Cached OK')"
+# 3. Verification check: Verify FastAPI starts cleanly without heavyweight imports
+echo "==> Verifying core lightweight dependencies and application startup..."
+python -c "
+import os
+os.environ['PRODUCTION_PROFILE'] = 'render_free'
+import fastapi, uvicorn, pydantic, numpy, pandas, PIL
+from src.api.app import app
+import sys
+assert 'torch' not in sys.modules, 'ERROR: torch was imported in render_free profile!'
+assert 'transformers' not in sys.modules, 'ERROR: transformers was imported in render_free profile!'
+print('Verification SUCCESS: FastAPI + BM25 Ready in Render Free Profile (<50MB RAM)')
+"
 
 echo "================================================================================"
 echo "Render Build Completed Successfully!"

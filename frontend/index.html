@@ -89,13 +89,18 @@
             </div>
           </div>
 
+          <div class="render-free-badge-banner" style="margin-bottom: 1rem; padding: 0.6rem 1rem; background: rgba(59, 130, 246, 0.12); border: 1px solid rgba(59, 130, 246, 0.35); border-radius: 8px; font-size: 0.85rem; color: #93c5fd; display: flex; align-items: center; gap: 0.5rem;">
+            <span>ℹ️</span>
+            <span><strong>Public Research Demonstration ($0/mo Render Free):</strong> Retrieval uses pure-Python Okapi BM25 and change detection displays precomputed LEVIR-CD benchmark telemetry to respect the 512MB RAM cap. Complete deep learning models execute in local research mode.</span>
+          </div>
+
           <div class="search-options-row">
             <div class="option-field">
               <label for="search-method-select">Retrieval Model</label>
               <select id="search-method-select">
-                <option value="clip" selected>M4 A2 — CLIP ViT-B/32 (Zero-Shot Cross-Modal)</option>
-                <option value="prompt_ensemble">M4 A3 — CLIP + Domain Prompt Ensemble (5 RS Templates)</option>
-                <option value="bm25">B/M4 A1 — BM25 (Leave-One-Caption-Out Lexical Baseline)</option>
+                <option value="bm25" selected>B/M4 A1 — BM25 Lexical Retrieval (Active in Free Tier)</option>
+                <option value="clip">M4 A2 — CLIP ViT-B/32 (Requires Full Profile)</option>
+                <option value="prompt_ensemble">M4 A3 — CLIP Domain Ensemble (Requires Full Profile)</option>
               </select>
             </div>
 
@@ -212,7 +217,7 @@
 
           <div class="change-action-row change-detection-actions">
             <button type="submit" id="change-submit-btn" class="primary-btn">
-              <span class="btn-text">Execute Change Detection</span>
+              <span class="btn-text">View Model Benchmark Outputs</span>
               <span class="btn-spinner hidden"></span>
             </button>
             <div class="toggle-control">

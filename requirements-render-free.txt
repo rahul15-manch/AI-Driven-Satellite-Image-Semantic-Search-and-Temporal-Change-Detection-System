@@ -1,0 +1,26 @@
+# =============================================================================
+# Render Free Deployment Profile Dependencies ($0/Month Tier)
+# Memory Constraint: < 512 MB RAM
+# =============================================================================
+# Excludes: PyTorch, Torchvision, Transformers, FAISS, Timm, Matplotlib, OpenCV
+# Includes: Pure-Python BM25, FastAPI, Uvicorn, Pillow, NumPy, Pandas
+# =============================================================================
+
+# Web Application & Serving Layer
+fastapi>=0.100.0
+uvicorn>=0.22.0
+python-multipart>=0.0.6
+pydantic>=2.0.0
+httpx>=0.24.0
+
+# Scientific & Image Processing (Lightweight CPU)
+numpy>=1.24.0
+pandas>=2.0.0
+pillow>=9.5.0
+
+# Configuration & Environment
+pyyaml>=6.0
+python-dotenv>=1.0.0
+
+# Testing & Health Verification
+pytest>=7.3.0

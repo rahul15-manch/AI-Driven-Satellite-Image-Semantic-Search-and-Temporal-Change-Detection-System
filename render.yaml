@@ -4,20 +4,20 @@ services:
     runtime: python
     region: oregon
     plan: free
-    branch: main
+    branch: phase2/render-free-profile
     buildCommand: "./build.sh"
     startCommand: "python run_web.py"
     healthCheckPath: "/api/health"
     envVars:
       - key: PYTHON_VERSION
-        value: "3.10.14"
+        value: "3.10.18"
       - key: PYTHONPATH
         value: "."
       - key: HOST
         value: "0.0.0.0"
-      - key: HF_HOME
-        value: "./experiments/cache/huggingface"
-      - key: TRANSFORMERS_CACHE
-        value: "./experiments/cache/huggingface"
-      - key: ALLOW_ONLINE_MODEL_DOWNLOAD
-        value: "0"
+      - key: PRODUCTION_PROFILE
+        value: "render_free"
+      - key: RENDER_FREE
+        value: "1"
+      - key: CORS_ORIGINS
+        value: "*"

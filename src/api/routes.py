@@ -47,7 +47,13 @@ router = APIRouter(tags=["API"])
 @router.get("/health", response_model=HealthResponse)
 def get_health() -> HealthResponse:
     """Service liveness and capability readiness check."""
-    return HealthResponse()
+    import os
+    profile = os.environ.get("PRODUCTION_PROFILE", "render_free").strip().lower()
+    return HealthResponse(
+        profile=profile,
+        retrieval_engine="bm25" if profile == "render_free" else "clip_faiss_bm25",
+        ml_inference="precomputed_research_metrics" if profile == "render_free" else "live_cpu_inference",
+    )
 
 
 @router.post("/search", response_model=SearchResponse)

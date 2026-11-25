@@ -12,6 +12,9 @@ class HealthResponse(BaseModel):
     version: str = "1.0.0"
     milestone: str = "M12"
     device: str = "cpu"
+    profile: str = "render_free"
+    retrieval_engine: str = "bm25"
+    ml_inference: str = "precomputed_research_metrics"
     models_loaded: List[str] = Field(
         default_factory=lambda: [
             "B1_Pixel_Diff",

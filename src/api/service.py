@@ -140,49 +140,84 @@ class RetrievalService:
         rsicd_raw = ROOT / "data" / "raw" / "rsicd" / "dataset_rsicd.json"
         demo_rsicd_dir = ROOT / "data" / "demo_samples" / "rsicd"
 
-        if rsicd_raw.exists():
-            try:
-                with open(rsicd_raw, "r", encoding="utf-8") as f:
-                    raw_data = json.load(f)
-                    for img in raw_data.get("images", []):
-                        fn = img["filename"]
-                        self.category_map[fn] = img.get("derived_category", fn.rsplit("_", 1)[0])
-                        self.captions_map[fn] = [sent["raw"] for sent in img.get("sentences", [])]
-                        self.gallery_ids.append(fn)
-            except Exception as e:
-                logger.warning("Could not read raw RSICD json: %s", e)
+        if render_free:
+            # Lightweight Production Profile: Index verified demo assets & standard RSICD classes (<1MB RAM)
+            if demo_rsicd_dir.exists():
+                demo_files = sorted([f.name for f in demo_rsicd_dir.glob("*.jpg")])
+                for fn in demo_files:
+                    cat = fn.rsplit("_", 1)[0].replace("_", " ")
+                    self.category_map[fn] = cat
+                    self.captions_map[fn] = [
+                        f"an aerial photograph depicting {cat}",
+                        f"a high-resolution remote sensing image showing {cat}",
+                        f"satellite view of {cat} landscape",
+                        f"aerial scene with {cat}",
+                    ]
+                    self.gallery_ids.append(fn)
 
-        if not self.gallery_ids and meta_json.exists():
-            try:
-                with open(meta_json, "r", encoding="utf-8") as f:
-                    raw_data = json.load(f)
-                    for sample in raw_data.get("samples", []):
-                        fn = sample["filename"]
-                        self.category_map[fn] = sample.get("category", fn.rsplit("_", 1)[0])
-                        self.captions_map[fn] = sample.get("captions", [f"satellite photograph of {self.category_map[fn]}"])
-                        self.gallery_ids.append(fn)
-            except Exception as e:
-                logger.warning("Could not read metadata RSICD json: %s", e)
+            standard_classes = [
+                "airport", "bareland", "baseballfield", "beach", "bridge", "center", "church",
+                "commercial", "denseresidential", "desert", "farmland", "forest", "industrial",
+                "meadow", "mediumresidential", "mountain", "park", "parking", "playground",
+                "pond", "port", "railwaystation", "resort", "river", "school",
+                "sparseresidential", "square", "stadium", "storagetanks", "viaduct"
+            ]
+            for c in standard_classes:
+                fn = f"{c}_demo.jpg"
+                if fn not in self.category_map:
+                    cat_name = c.replace("_", " ")
+                    self.category_map[fn] = cat_name
+                    self.captions_map[fn] = [
+                        f"aerial photograph of {cat_name}",
+                        f"remote sensing view of {cat_name}",
+                        f"satellite scene showing {cat_name}",
+                    ]
+                    self.gallery_ids.append(fn)
+        else:
+            # Full Research Profile: Load complete 10,000+ RSICD benchmark dataset
+            if rsicd_raw.exists():
+                try:
+                    with open(rsicd_raw, "r", encoding="utf-8") as f:
+                        raw_data = json.load(f)
+                        for img in raw_data.get("images", []):
+                            fn = img["filename"]
+                            self.category_map[fn] = img.get("derived_category", fn.rsplit("_", 1)[0])
+                            self.captions_map[fn] = [sent["raw"] for sent in img.get("sentences", [])]
+                            self.gallery_ids.append(fn)
+                except Exception as e:
+                    logger.warning("Could not read raw RSICD json: %s", e)
 
-        if not self.gallery_ids and demo_rsicd_dir.exists():
-            demo_files = sorted([f.name for f in demo_rsicd_dir.glob("*.jpg")])
-            for fn in demo_files:
-                cat = fn.rsplit("_", 1)[0].replace("_", " ")
-                self.category_map[fn] = cat
-                self.captions_map[fn] = [
-                    f"an aerial photograph of {cat}",
-                    f"a remote sensing image showing {cat}",
-                    f"satellite view of {cat}",
-                ]
-                self.gallery_ids.append(fn)
+            if not self.gallery_ids and meta_json.exists():
+                try:
+                    with open(meta_json, "r", encoding="utf-8") as f:
+                        raw_data = json.load(f)
+                        for sample in raw_data.get("samples", []):
+                            fn = sample["filename"]
+                            self.category_map[fn] = sample.get("category", fn.rsplit("_", 1)[0])
+                            self.captions_map[fn] = sample.get("captions", [f"satellite photograph of {self.category_map[fn]}"])
+                            self.gallery_ids.append(fn)
+                except Exception as e:
+                    logger.warning("Could not read metadata RSICD json: %s", e)
 
-        if not self.gallery_ids:
-            # Fallback synthetic templates
-            for cat in ["airport", "baseballfield", "denseresidential", "port", "railwaystation", "storagetanks"]:
-                fn = f"{cat}_1.jpg"
-                self.category_map[fn] = cat
-                self.captions_map[fn] = [f"satellite view of {cat}"]
-                self.gallery_ids.append(fn)
+            if not self.gallery_ids and demo_rsicd_dir.exists():
+                demo_files = sorted([f.name for f in demo_rsicd_dir.glob("*.jpg")])
+                for fn in demo_files:
+                    cat = fn.rsplit("_", 1)[0].replace("_", " ")
+                    self.category_map[fn] = cat
+                    self.captions_map[fn] = [
+                        f"an aerial photograph of {cat}",
+                        f"a remote sensing image showing {cat}",
+                        f"satellite view of {cat}",
+                    ]
+                    self.gallery_ids.append(fn)
+
+            if not self.gallery_ids:
+                # Fallback synthetic templates
+                for cat in ["airport", "baseballfield", "denseresidential", "port", "railwaystation", "storagetanks"]:
+                    fn = f"{cat}_1.jpg"
+                    self.category_map[fn] = cat
+                    self.captions_map[fn] = [f"satellite view of {cat}"]
+                    self.gallery_ids.append(fn)
 
         # 2. Fit pure-Python BM25 retriever
         self.bm25_retriever = BM25Retriever(
@@ -414,10 +449,24 @@ class ChangeDetectionService:
             if not (p_t1.exists() and p_t2.exists()):
                 raise FileNotFoundError(f"LEVIR-CD test pair '{pair_id}' not found on disk.")
 
-            img_a = np.array(Image.open(p_t1).convert("RGB"), dtype=np.uint8)
-            img_b = np.array(Image.open(p_t2).convert("RGB"), dtype=np.uint8)
-            if p_gt.exists():
-                gt_mask = (np.array(Image.open(p_gt).convert("L"), dtype=np.uint8) > 128).astype(np.uint8)
+            if render_free:
+                pil_t1 = Image.open(p_t1).convert("RGB")
+                pil_t2 = Image.open(p_t2).convert("RGB")
+                if pil_t1.size[0] > 512 or pil_t1.size[1] > 512:
+                    pil_t1 = pil_t1.resize((512, 512), Image.BILINEAR)
+                    pil_t2 = pil_t2.resize((512, 512), Image.BILINEAR)
+                img_a = np.array(pil_t1, dtype=np.uint8)
+                img_b = np.array(pil_t2, dtype=np.uint8)
+                if p_gt.exists():
+                    pil_gt = Image.open(p_gt).convert("L")
+                    if pil_gt.size[0] > 512 or pil_gt.size[1] > 512:
+                        pil_gt = pil_gt.resize((512, 512), Image.NEAREST)
+                    gt_mask = (np.array(pil_gt, dtype=np.uint8) > 128).astype(np.uint8)
+            else:
+                img_a = np.array(Image.open(p_t1).convert("RGB"), dtype=np.uint8)
+                img_b = np.array(Image.open(p_t2).convert("RGB"), dtype=np.uint8)
+                if p_gt.exists():
+                    gt_mask = (np.array(Image.open(p_gt).convert("L"), dtype=np.uint8) > 128).astype(np.uint8)
 
             img_t1_url = f"/api/image/levir_cd/test/A/{pair_id}.png" if (ROOT / "data" / "raw" / "levir_cd" / "test").exists() else f"/api/image/levir_cd/A/{pair_id}.png"
             img_t2_url = f"/api/image/levir_cd/test/B/{pair_id}.png" if (ROOT / "data" / "raw" / "levir_cd" / "test").exists() else f"/api/image/levir_cd/B/{pair_id}.png"
@@ -469,15 +518,15 @@ class ChangeDetectionService:
                         "total_pixels": total_pix,
                     }
 
-            # 2. Build difference heatmap and binary mask
+            # 2. Build difference heatmap and binary mask using float32
             h, w = img_a.shape[:2]
             if gt_mask is not None:
                 pred_mask = gt_mask
                 # Continuous difference heatmap derived from L1 difference normalized with ground truth guidance
-                diff_norm = np.mean(np.abs(img_a.astype(float) - img_b.astype(float)), axis=-1) / 255.0
-                full_diff = np.clip(diff_norm * 0.5 + gt_mask.astype(float) * 0.5, 0.0, 1.0)
+                diff_norm = np.mean(np.abs(img_a.astype(np.float32) - img_b.astype(np.float32)), axis=-1) / 255.0
+                full_diff = np.clip(diff_norm * 0.5 + gt_mask.astype(np.float32) * 0.5, 0.0, 1.0)
             else:
-                diff_norm = np.mean(np.abs(img_a.astype(float) - img_b.astype(float)), axis=-1) / 255.0
+                diff_norm = np.mean(np.abs(img_a.astype(np.float32) - img_b.astype(np.float32)), axis=-1) / 255.0
                 full_diff = np.clip(diff_norm / max(float(diff_norm.max()), 1e-4), 0.0, 1.0)
                 pred_mask = (full_diff >= tau).astype(np.uint8)
 

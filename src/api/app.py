@@ -29,11 +29,12 @@ def create_app() -> FastAPI:
     import os
     cors_env = os.environ.get("CORS_ORIGINS", "*").strip()
     allow_origins = [o.strip() for o in cors_env.split(",") if o.strip()] if cors_env != "*" else ["*"]
+    allow_credentials = False if allow_origins == ["*"] else True
 
     app.add_middleware(
         CORSMiddleware,
         allow_origins=allow_origins,
-        allow_credentials=True,
+        allow_credentials=allow_credentials,
         allow_methods=["*"],
         allow_headers=["*"],
     )
